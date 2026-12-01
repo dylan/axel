@@ -338,6 +338,8 @@
   zh-Hans: "没有可显示的智能体会话"
 "edited":
   zh-Hans: "已编辑"
+"sent":
+  zh-Hans: "已发送"
 "queued ({n})":
   zh-Hans: "已排队（{n}）"
 "queued · runs when the turn ends · ^S interrupts for it":

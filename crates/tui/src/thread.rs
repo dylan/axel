@@ -135,6 +135,23 @@ enum InFlight {
     Other,
 }
 
+/// A prompt whose send reported a failure, so its text went back to the
+/// composer.  The report can be wrong: a host that answers late, or after an
+/// error of its own, has the message all the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Returned {
+    text: String,
+    composer_text: String,
+    attachments: Vec<PathBuf>,
+    /// The owner's messages on the thread when the send failed.
+    known: HashSet<String>,
+}
+
+/// Whether `it` is a message the owner wrote.
+fn is_own_message(it: &ThreadItem) -> bool {
+    it.kind == ItemKind::UserMessage && it.agent.is_none() && it.author.is_none()
+}
+
 /// Whether `it` is a prompt waiting behind a running turn.
 pub fn is_queued(it: &ThreadItem) -> bool {
     it.kind == ItemKind::UserMessage && it.status == Some(ItemStatus::Pending)
@@ -255,6 +272,9 @@ pub struct ThreadView {
     /// Text columns last reported by the terminal layout.
     composer_width: usize,
     in_flight: Option<InFlight>,
+    /// The last prompt given back to the composer after a failed send, until
+    /// it is sent again or turns up on the thread.
+    returned: Option<Returned>,
     /// The not-yet-read prompt the composer is editing (its item id): Enter
     /// saves it in place, Esc leaves it as it was.
     pub editing: Option<String>,
@@ -292,6 +312,7 @@ impl ThreadView {
             hist_draft: String::new(),
             composer_width: usize::MAX,
             in_flight: None,
+            returned: None,
             editing: None,
             compose_only: false,
             update_hint: None,
@@ -325,6 +346,7 @@ impl ThreadView {
             self.editing = None;
             self.set_status(t!("the agent read it before you saved · your text stays: Enter sends it as a new message"));
         }
+        self.drop_returned_if_sent();
         self.clamp_queue_sel();
         let rows = self.rows();
         if self.follow {
@@ -334,6 +356,28 @@ impl ThreadView {
                 .and_then(|k| rows.iter().position(|r| r.key(&self.data.items) == k))
                 .unwrap_or_else(|| self.cursor.min(rows.len().saturating_sub(1)));
         }
+    }
+
+    /// A send that reported a failure got through after all: its message is
+    /// on the thread, so the composer drops the copy it was given back.
+    /// Text edited since then is a new draft and stays.
+    fn drop_returned_if_sent(&mut self) {
+        let Some(r) = &self.returned else { return };
+        let arrived = self.data.items.iter().any(|it| {
+            is_own_message(it) && !r.known.contains(&it.id) && matches!(&it.body, ItemBody::Text(t) if t.trim() == r.text.trim())
+        });
+        if !arrived {
+            return;
+        }
+        let r = self.returned.take().expect("checked above");
+        if self.composer.text() != r.composer_text {
+            return;
+        }
+        self.composer.clear();
+        if self.attachments == r.attachments {
+            self.attachments.clear();
+        }
+        self.set_status(t!("sent"));
     }
 
     /// Visible rows derived from the items and the fold state.
@@ -596,11 +640,19 @@ impl ThreadView {
                 }
             }
             // A failed send gives the text back instead of losing it.
-            (Some(InFlight::Prompt { composer_text, attachments, .. }), _) if failed => {
+            (Some(InFlight::Prompt { text, composer_text, attachments, .. }), _) if failed => {
                 if self.composer.is_empty() {
                     self.composer.set_text(composer_text);
-                }
-                if self.attachments.is_empty() {
+                    if self.attachments.is_empty() {
+                        self.attachments = attachments.clone();
+                    }
+                    self.returned = Some(Returned {
+                        text: text.clone(),
+                        composer_text: composer_text.clone(),
+                        attachments: self.attachments.clone(),
+                        known: self.data.items.iter().filter(|it| is_own_message(it)).map(|it| it.id.clone()).collect(),
+                    });
+                } else if self.attachments.is_empty() {
                     self.attachments = attachments.clone();
                 }
             }
@@ -1217,6 +1269,8 @@ impl ThreadView {
             }
             v.hist_pos = None;
             v.hist_draft.clear();
+            // Sent again: a copy that turns up now is not the failed one's.
+            v.returned = None;
         };
         match dispatch(&composer_text, &self.data) {
             Dispatch::Prompt { session_id, text } => {
@@ -2031,6 +2085,54 @@ mod tests {
         v.on_reply(Ok(SendReply::Error { message: "host unreachable".into() }));
         assert_eq!(v.composer.text(), "important prompt");
         assert!(v.status.as_deref().unwrap().starts_with("error"));
+    }
+
+    #[test]
+    fn a_send_that_failed_but_arrived_clears_the_text_it_gave_back() {
+        let arrived = |id: &str, text: &str| {
+            let mut d = data();
+            let mut it = item(id, ItemKind::UserMessage, ItemBody::Text(text.into()), 9_000);
+            it.agent = None;
+            d.items.push(it);
+            d
+        };
+        let fail = |v: &mut ThreadView, text: &str| {
+            type_str(v, text);
+            v.handle_key(key(KeyCode::Enter));
+            v.on_reply(Ok(SendReply::Error { message: "host unreachable: timed out".into() }));
+            assert_eq!(v.composer.text(), text);
+        };
+        // The host answered too late, but it has the message.
+        let mut v = ThreadView::new("T1", data());
+        fail(&mut v, "important prompt");
+        v.set_data(data());
+        assert_eq!(v.composer.text(), "important prompt", "not on the thread: the text stays");
+        v.set_data(arrived("u9", "important prompt"));
+        assert!(v.composer.is_empty(), "on the thread: nothing left to send");
+        assert_eq!(v.status.as_deref(), Some("sent"));
+        assert!(!v.status_is_error);
+
+        // The same words sent before the failure are not this message.
+        let mut v = ThreadView::new("T1", arrived("u9", "again"));
+        fail(&mut v, "again");
+        v.set_data(arrived("u9", "again"));
+        assert_eq!(v.composer.text(), "again");
+
+        // Text edited since is a new draft.
+        let mut v = ThreadView::new("T1", data());
+        fail(&mut v, "important prompt");
+        type_str(&mut v, " and more");
+        v.set_data(arrived("u9", "important prompt"));
+        assert_eq!(v.composer.text(), "important prompt and more");
+
+        // Sent again by hand: the second send's draft is not cleared by the first's arrival.
+        let mut v = ThreadView::new("T1", data());
+        fail(&mut v, "important prompt");
+        v.handle_key(key(KeyCode::Enter));
+        v.on_reply(Ok(SendReply::Ok));
+        type_str(&mut v, "important prompt");
+        v.set_data(arrived("u9", "important prompt"));
+        assert_eq!(v.composer.text(), "important prompt");
     }
 
     #[test]
