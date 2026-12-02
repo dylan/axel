@@ -90,7 +90,7 @@ show is a line per agent, saying what it last said there (or, having said nothin
 what its tool calls did) and how much more there is:
 
 ```
-  ⋯ nova   All green; the flaky test is gone · 8 updates · 1 report · 14 tool calls
+  ⋯ nova  All green; the flaky test is gone · 8 updates · 1 report · 14 tool calls
   ⋯ vega  Read 3 files, ran `cargo test`
 ```
 
@@ -106,10 +106,10 @@ comes from (default, its own, this thread), and what the newest held-back stretc
 holds of it. Selecting an agent opens what it last said there, under the list.
 
 ```
-Declutter  on · hiding 30 updates · 1 report · 4 agent messages · 437 tool calls
+Declutter  on · hiding 12 updates · 2 reports · 3 agent messages · 80 tool calls
 
   vega   outcomes    default      latest work: no updates or tool calls
-› nova    replies     this thread  hiding 1 update · 16 tool calls · All green…
+› nova   replies     this thread  hiding 2 updates · 9 tool calls · All green…
   atlas  outcomes    default      latest work: no updates or tool calls
 
 replies: shows replies to you
@@ -212,8 +212,7 @@ once the terminal view is right).
   its own state of who is decluttered. Built as three layers: the agent's own
   level, the thread's, and behaviors that set the thread's (the mention).
 - 2026-12-02: Tried on a copy of the live database (`AXEL_DB`), with `sessions.
-  socket_path` cleared so the copy can't reach a running agent. A long thread
-  printed about half as many lines decluttered at the default level.
+  socket_path` cleared so the copy can't reach a running agent.
 - 2026-12-02: The composer's activity strip (Tab) was built and dropped the same
   day: five rows are too few for a settings surface. The owner asked for a popup
   like Ctrl+D; it became a step of Ctrl+D itself (`d`), which also gave resetting a
