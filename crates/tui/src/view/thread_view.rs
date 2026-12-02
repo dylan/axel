@@ -339,7 +339,48 @@ pub fn row_lines(v: &ThreadView, row: &Row, width: usize, selected: bool) -> Vec
         Row::Fold(idxs) => fold_row(v, idxs, width, paint),
         Row::Tool { idx, .. } => tool_row(v, &v.data.items[*idx], width, paint),
         Row::Choice(i) => choice_row(v, &v.data.items[*i], width, paint),
+        Row::Quiet { idxs, .. } => activity_lines(&v.data.items, &crate::declutter::quiet(&v.data, idxs), width, |_| selected),
     }
+}
+
+/// What declutter holds back between two rows: a line per agent, saying
+/// what it last said (or did) there, then how much more there is:
+/// `⋯ nova  All green; the flaky test is gone · 9 messages · 14 tool calls`.
+/// Exactly one line per agent, cut to `width`: the stream links each line,
+/// one by one.
+pub fn activity_lines(items: &[ThreadItem], q: &crate::declutter::Quiet, width: usize, is_selected: impl Fn(usize) -> bool) -> Vec<Line<'static>> {
+    q.agents
+        .iter()
+        .enumerate()
+        .map(|(n, a)| {
+            let paint = RowPaint::new(is_selected(n));
+            let RowPaint { selected, base, dim } = paint;
+            let name = a.name.to_lowercase();
+            let lead = "  ⋯ ";
+            let (text, tail) = held_text(items, a, width.saturating_sub(text_width(lead) + text_width(&name) + 2));
+            let name_style = if selected { base.add_modifier(Modifier::BOLD) } else { Style::default().fg(theme::agent_color(a.color)) };
+            Line::from(vec![Span::styled(lead, paint.marker()), Span::styled(name, name_style), Span::styled(format!("  {text}"), dim), Span::styled(tail, dim)])
+        })
+        .collect()
+}
+
+/// What an agent's hidden work reads as, in `room` columns: what it last
+/// said (or, having said nothing, what its tool calls did), then how much is
+/// hidden, by kind.  The count is kept whole; the text gives way.
+pub fn held_text(items: &[ThreadItem], a: &crate::declutter::QuietAgent, room: usize) -> (String, String) {
+    let said = a.last_message.and_then(|i| match &items[i].body {
+        ItemBody::Text(t) => Some(one_line(&clean_text(t))),
+        _ => None,
+    });
+    // With nothing said, the calls are the text: don't count them again.
+    let counted = if said.is_some() { a.hidden } else { crate::declutter::Hidden { tool_calls: 0, ..a.hidden } };
+    let tail = if counted.is_empty() { String::new() } else { format!(" · {}", counted.label()) };
+    let room = room.saturating_sub(text_width(&tail));
+    let text = said.unwrap_or_else(|| {
+        let calls: Vec<&ThreadItem> = a.tools.iter().map(|&i| &items[i]).collect();
+        if calls.is_empty() { String::new() } else { fold_summary(&calls, room) }
+    });
+    (ellipsize(&text, room), tail)
 }
 
 /// The styles a row draws with: reversed when it is the selected row.
@@ -841,6 +882,16 @@ fn mode_spans(v: &ThreadView) -> Vec<Span<'static>> {
             .map_or(theme::ACCENT, |(_, c)| theme::agent_color(*c));
         vec![Span::styled("→ ".to_string(), theme::dim()), Span::styled(t, Style::default().fg(color)), Span::styled(" · ".to_string(), theme::dim())]
     });
+    // Declutter, as a HUD names it, with what it holds back.
+    let mut target = target;
+    if v.data.declutter {
+        let hidden = v.hidden().hidden().messages();
+        target.get_or_insert_with(Vec::new).extend([
+            Span::styled("DCLT".to_string(), theme::accent()),
+            Span::styled(format!(" {}", t!("{n} hidden", n = hidden)), theme::dim()),
+            Span::styled(" · ".to_string(), theme::dim()),
+        ]);
+    }
     let Some(s) = v.mode_session() else { return target.unwrap_or_default() };
     let (label, color) = match s.mode {
         crate::model::RuntimeMode::Autopilot => (t!("⏵⏵ autopilot on"), theme::ACCENT),

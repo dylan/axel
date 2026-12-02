@@ -130,8 +130,11 @@ fn print_tick(out: &mut impl Write, s: &mut Stream, width: &mut WidthWatch, view
     // shows can't redraw that tail in place: the cursor can't climb past
     // the top. Print it all again, as for a new width.
     let tail_overflows = !s.tail_fits(h);
+    // Declutter was switched, or an agent's level changed: other rows show
+    // now, and the ones in scrollback can't be taken back. Print it all again.
+    let view_changed = s.shows.as_ref().is_some_and(|shows| *shows != shows_of(view));
     let print = match width.on_tick(w) {
-        Width::Same if tail_overflows => {
+        Width::Same if tail_overflows || view_changed => {
             write!(out, "\x1b[H\x1b[2J\x1b[3J{}\r\n", to_ansi(&header_line(view)))?;
             s.forget();
             true
@@ -150,6 +153,7 @@ fn print_tick(out: &mut impl Write, s: &mut Stream, width: &mut WidthWatch, view
         Width::Same => true,
     };
     if print {
+        s.shows = Some(shows_of(view));
         let frame = s.frame(view, w as usize, h as usize);
         if !frame.is_empty() {
             out.write_all(frame.as_bytes())?;
@@ -442,6 +446,16 @@ struct Stream {
     tick: usize,
     /// Where fold lines link to (the fold filled in per row); `None` outside Rex.
     links: Option<crate::util::ToolsLink>,
+    /// What decided the rows on screen (see [`shows_of`]); `None` before the first tick.
+    shows: Option<Shows>,
+}
+
+/// What decides which rows a thread shows, beyond its items: the declutter
+/// switch and each agent's level.
+type Shows = (bool, Vec<(String, crate::model::Declutter)>);
+
+fn shows_of(v: &ThreadView) -> Shows {
+    (v.data.declutter, v.data.declutter_levels.clone())
 }
 
 /// Each attachment chip under a message links to its file, shown in Finder
@@ -501,6 +515,21 @@ impl Stream {
         }
         if let Row::Prose(i) = row {
             link_chips(&mut lines, &v.data.items[*i], width);
+        }
+        // Each agent's activity line opens what it did in that stretch.
+        if let (Row::Quiet { after, idxs }, Some(base)) = (row, &self.links) {
+            let items = &v.data.items;
+            let quiet = crate::declutter::quiet(&v.data, idxs);
+            for (line, agent) in lines.iter_mut().zip(&quiet.agents) {
+                let link = crate::util::ActivityLink {
+                    thread: base.thread.clone(),
+                    after: crate::thread::quiet_anchor(items, *after).to_string(),
+                    agent: agent.name.clone(),
+                    session: base.session.clone(),
+                    server: base.server.clone(),
+                };
+                *line = crate::util::hyperlink(&link.url(), line);
+            }
         }
         lines
     }
@@ -574,6 +603,30 @@ impl Stream {
     }
 }
 
+/// What declutter holds back of `agent` in the stretch named `anchor`, as
+/// the conversation would print it with declutter off: terminal output,
+/// lines ended `\r\n`.  `None` when the stretch has left the window.
+pub fn activity_text(data: &crate::model::ThreadData, anchor: &str, agent: &str, width: usize) -> Option<String> {
+    let items = ThreadView::held_back(data, anchor, agent);
+    if items.is_empty() {
+        return None;
+    }
+    let mut stretch = data.clone();
+    stretch.items = items;
+    stretch.declutter = false;
+    let view = ThreadView::new(&data.thread_id, stretch);
+    let stream = Stream::default();
+    let width = width.saturating_sub(1).max(20);
+    let mut out = String::new();
+    for row in view.rows() {
+        for line in stream.row_ansi(&view, &row, width) {
+            out.push_str(&line);
+            out.push_str("\r\n");
+        }
+    }
+    Some(out)
+}
+
 /// How many rows a printed line takes in a pane `cols` wide: its width as
 /// the terminal shows it (escape sequences take none, a tab runs to the next
 /// stop), wrapped. An empty line still takes its row.
@@ -630,7 +683,8 @@ fn is_settled(row: &Row, items: &[ThreadItem], last: bool, working: bool) -> boo
         Row::Prose(i) | Row::Thought(i) | Row::Choice(i) => !moving(*i),
         Row::Tool { idx, .. } => !moving(*idx),
         Row::Fold(v) => !v.iter().any(|i| moving(*i)),
-        Row::Changes(_) => true,
+        // It only grows while it is the last row, which waits above.
+        Row::Changes(_) | Row::Quiet { .. } => true,
     }
 }
 
@@ -1137,5 +1191,65 @@ mod tests {
         // And a tail capped to the pane is capped in rows.
         let _ = s.frame(&v, 80, 6);
         assert!(s.live_lines <= 4, "at most the pane's height less two rows: {}", s.live_lines);
+    }
+
+    #[test]
+    fn declutter_prints_one_line_for_the_work_and_off_prints_the_thread_as_before() {
+        let mut d = fixtures::data();
+        d.items[7].status = Some(ItemStatus::Allowed);
+        d.items.push(fixtures::item("a2", ItemKind::AssistantMessage, ItemBody::Text("Fixed the refresh.".into()), 9_000));
+        d.items.push(fixtures::item("e1", ItemKind::TurnEnd, ItemBody::Empty, 9_100));
+        let fresh = |d: &crate::model::ThreadData| Stream::default().frame(&ThreadView::new("T1", d.clone()), 80, 40);
+        let off = fresh(&d);
+        assert!(plain(&off).contains("Looking at the auth module first."), "{off}");
+
+        d.declutter = true;
+        let on = plain(&fresh(&d));
+        assert!(on.contains("Fix the login bug") && on.contains("Fixed the refresh."), "{on}");
+        // The interim message and its five calls are one activity line.
+        assert!(on.contains("⋯ atlas  Looking at the auth module first. · 1 update · 5 tool calls"), "{on}");
+        assert!(on.lines().count() < plain(&off).lines().count(), "{on}");
+
+        d.declutter = false;
+        assert_eq!(fresh(&d), off, "off again prints the same bytes");
+    }
+
+    #[test]
+    fn a_quiet_line_stays_live_while_its_agent_works_and_settles_when_a_row_follows() {
+        let mut d = fixtures::data();
+        d.declutter = true;
+        d.items.truncate(7); // the owner's message, interim prose, five tool calls
+        d.agents[0].2 = crate::model::StatusState::Working;
+        let mut v = ThreadView::new("T1", d.clone());
+        let mut s = Stream::default();
+        let f1 = plain(&s.frame(&v, 80, 40));
+        assert!(f1.contains("5 tool calls"), "{f1}");
+        assert!(!s.committed.contains("quiet:u1"), "it can still grow");
+        // The turn ends with a reply: the line settles above it.
+        d.items.push(fixtures::item("a2", ItemKind::AssistantMessage, ItemBody::Text("Done.".into()), 9_000));
+        d.items.push(fixtures::item("e1", ItemKind::TurnEnd, ItemBody::Empty, 9_100));
+        d.agents[0].2 = crate::model::StatusState::Done;
+        v.set_data(d);
+        let f2 = plain(&s.frame(&v, 80, 40));
+        assert!(f2.contains("5 tool calls") && f2.contains("Done."), "{f2}");
+        assert!(s.committed.contains("quiet:u1") && s.committed.contains("a2"));
+    }
+
+    #[test]
+    fn an_activity_line_links_to_its_agents_work_in_that_stretch() {
+        let mut d = fixtures::data();
+        d.declutter = true;
+        d.items[7].status = Some(ItemStatus::Allowed);
+        let v = ThreadView::new("T1", d.clone());
+        let mut s = Stream { links: Some(crate::util::ToolsLink { thread: "T1".into(), fold: String::new(), session: "main".into(), server: None }), ..Default::default() };
+        let raw = s.frame(&v, 80, 40);
+        let link = crate::util::ActivityLink { thread: "T1".into(), after: "u1".into(), agent: "Atlas".into(), session: "main".into(), server: None };
+        assert!(raw.contains(&link.url()), "{raw:?}");
+        assert_eq!(crate::util::ActivityLink::parse(&link.url()), Some(link));
+        // What the link opens: the work, as the thread prints it with declutter off.
+        let text = plain(&activity_text(&d, "u1", "Atlas", 80).unwrap());
+        assert!(text.contains("Looking at the auth module first."), "{text}");
+        assert!(!text.contains("Fix the login bug"), "only what was held back: {text}");
+        assert_eq!(activity_text(&d, "nowhere", "Atlas", 80), None);
     }
 }

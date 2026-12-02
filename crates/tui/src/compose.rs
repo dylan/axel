@@ -124,13 +124,27 @@ fn carry_out(deps: &Deps, thread_id: &str, v: &mut ThreadView, action: ThreadAct
     match action {
         ThreadAction::None => {}
         ThreadAction::OpenLog(session_id) => toggle_log(&session_id),
+        // The stream pane above reads the switch from the store at its next tick.
+        ThreadAction::Declutter(on) => {
+            if let Err(e) = glue::set_declutter(deps.store, thread_id, on) {
+                v.set_error(t!("error: {message}", message = format!("{e:#}")));
+            }
+        }
         ThreadAction::Quit | ThreadAction::Back => return Next::Quit,
         ThreadAction::Send { session_id, cmd } => {
+            if let crate::thread::SendCommand::Prompt { text, .. } = &cmd {
+                // Addressed by name: this thread shows everything of it from now on.
+                // A view setting: failing to save it must not hold the message.
+                let _ = glue::expand_mentioned(deps.store, thread_id, text);
+            }
             let reply = (deps.send)(&session_id, cmd).map_err(|e| format!("{e:#}"));
             v.on_reply(reply);
             return Next::Refresh;
         }
         ThreadAction::Summon { thread_id, agent, text, attachments } => {
+            // A bare `@name` summons with no text: the name is the mention.
+            let mention = if text.is_empty() { format!("@{agent}") } else { text.clone() };
+            let _ = glue::expand_mentioned(deps.store, &thread_id, &mention);
             let reply = (deps.summon)(&thread_id, &agent, &text, &attachments).map_err(|e| format!("{e:#}"));
             v.on_reply(reply.map(|_| crate::thread::SendReply::Ok));
             return Next::Refresh;

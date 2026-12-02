@@ -1057,6 +1057,33 @@ thread view (TUI, any pane) ──unix socket──▶ axel session host <id> �
   A finished turn is recorded `done` (cancelled: `idle`, failed: `error`), which Rex marks
   as an unseen result, and the pane rings the bell (BEL) whenever an agent becomes `done`
   or `blocked`, as Claude Code does when it finishes or needs you.
+- **Declutter** (RFD 0008): Ctrl+O in the composer switches the thread between
+  everything and a decluttered view, as a HUD's declutter does. It is a view only:
+  no item is removed, and sending, reply targets, agent states and catch-up see the
+  whole thread either way. Decluttered, the owner's messages, permissions and
+  questions (pending or answered) and errors always show. Of an agent, the thread
+  shows what its level says: `everything` is everything, with the messages it sends and
+  gets; `outcomes` (the default) is the last assistant message of each finished turn;
+  `replies` is that only for turns the owner started. The level is the thread's
+  for that agent when it has one, else the agent's own (`axel agent edit NAME
+  --declutter everything|outcomes|replies|default`). Addressing an agent by name in the
+  composer of a decluttered thread sets the thread's level for it to `everything`. A turn
+  still running shows none of its prose: its last message isn't known until it ends.
+  Everything held back between two rows that show is **activity**, a line per agent:
+  what it last said there, or what its tool calls did, and how much more there is
+  (`⋯ nova  All green; the flaky test is gone · 8 updates · 1 report · 14 tool calls`). In Rex
+  each line links to a floating pane of that agent's held-back work in that stretch
+  (`axel thread activity`); in the full-screen view Space opens it in place. The
+  thread controls (Ctrl+D) have a **Declutter** step (`d`): the switch (`o`), every
+  agent with its level and where it comes from (default, its own, this thread), and
+  under the list what the selected agent last said in the newest held-back stretch.
+  Space steps the selected agent's level for this thread, `u` goes back to its own,
+  `p` saves the level as its own on every thread, `r` puts every agent back to its
+  own on this thread. No change asks first, and the pane stays on the step. The
+  composer footer says `DCLT n hidden`. The switch (`thread_views`) and the levels
+  (`agent_declutter`, `thread_agent_declutter`) are local-only rows, never
+  envelopes; the stream pane reads them on its tick and prints the thread again when
+  they change. The web panes don't declutter yet.
 - **Notes**: `send` with `fyi` (`axel send --fyi`) tags the signed message `fyi`. To a
   live managed session it's `Command::Note`: a `UserMessage` item with `fyi: true`, no
   turn started, read in the next catch-up. It never summons. Inbox entries that already

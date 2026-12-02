@@ -16,6 +16,7 @@ mod stream;
 mod updates;
 pub use updates::start as start_update_check;
 pub mod dashboard;
+pub mod declutter;
 pub mod diff;
 mod glue;
 pub mod inbox;
@@ -43,7 +44,7 @@ pub enum PromptSize {
     /// The full launch form, which takes most of the layer.
     Form,
 }
-pub use stream::{RedirectInputFn, StreamInput, run_stream};
+pub use stream::{RedirectInputFn, StreamInput, activity_text, run_stream};
 pub use thread::{SendCommand, SendReply};
 pub use util::{relative_time, slugify};
 

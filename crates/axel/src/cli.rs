@@ -1,4 +1,4 @@
-use axel_store::{AgentColor, Effort, RuntimeMode};
+use axel_store::{AgentColor, Declutter, Effort, RuntimeMode};
 use clap::{Parser, Subcommand, ValueEnum};
 
 /// Axel: agent orchestration, designed for Rex.
@@ -395,6 +395,12 @@ pub enum AgentCommand {
         /// Change how hard its model thinks (`default` for the harness's own).
         #[arg(long, value_enum, value_name = "LEVEL")]
         effort: Option<EffortArg>,
+        /// What a decluttered thread (Ctrl+O in the composer) still shows of
+        /// this agent: `everything`, `outcomes` (what each turn came to: its
+        /// replies to you and reports to other agents, the default) or
+        /// `replies` (its replies to you only).
+        #[arg(long, value_enum)]
+        declutter: Option<DeclutterArg>,
         /// Rename it. Its key, policy and history stay; sessions already
         /// running keep the old name until they restart.
         #[arg(long = "name", value_name = "NEW_NAME")]
@@ -596,6 +602,11 @@ pub enum ThreadCommand {
     /// A run of tool calls in full (the floating pane a click on one opens).
     #[command(hide = true)]
     Tools { thread: String, fold: String },
+    /// What declutter holds back of an agent in one stretch of a thread (the
+    /// floating pane its activity line opens). AFTER is the id of the item
+    /// the stretch follows, or `top`.
+    #[command(hide = true)]
+    Activity { thread: String, after: String, agent: String },
     /// What a turn changed, from its checkpoints: the files, then the patch.
     /// Without --turn, the latest turn that changed a file.
     Diff {
@@ -771,6 +782,26 @@ impl From<EffortArg> for Option<Effort> {
             EffortArg::Xhigh => Some(Effort::Xhigh),
             EffortArg::Max => Some(Effort::Max),
             EffortArg::Default => None,
+        }
+    }
+}
+
+/// `--declutter`: a [`Declutter`] level, or `default` to unset it.
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub enum DeclutterArg {
+    Everything,
+    Outcomes,
+    Replies,
+    Default,
+}
+
+impl From<DeclutterArg> for Option<Declutter> {
+    fn from(d: DeclutterArg) -> Self {
+        match d {
+            DeclutterArg::Everything => Some(Declutter::Everything),
+            DeclutterArg::Outcomes => Some(Declutter::Outcomes),
+            DeclutterArg::Replies => Some(Declutter::Replies),
+            DeclutterArg::Default => None,
         }
     }
 }

@@ -36,6 +36,10 @@ pub fn run(cmd: ThreadCommand) -> Result<()> {
             drop(ctx);
             super::links::show_tools(&thread, &fold)
         }
+        ThreadCommand::Activity { thread, after, agent } => {
+            drop(ctx);
+            super::links::show_activity(&thread, &after, &agent)
+        }
         ThreadCommand::Diff { thread, session, turn, stat, pane } => {
             drop(ctx);
             super::diff::run(&thread, session.as_deref(), turn, stat, pane)

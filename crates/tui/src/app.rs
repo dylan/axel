@@ -548,7 +548,19 @@ impl<'a> App<'a> {
                 None
             }
             ThreadAction::OpenLog(sid) => Some(Outcome::OpenLog(sid)),
+            ThreadAction::Declutter(on) => {
+                if let Some(t) = self.thread.as_mut()
+                    && let Err(e) = glue::set_declutter(self.deps.store, &t.thread_id, on)
+                {
+                    t.set_error(t!("error: {message}", message = format!("{e:#}")));
+                }
+                None
+            }
             ThreadAction::Send { session_id, cmd } => {
+                if let (crate::thread::SendCommand::Prompt { text, .. }, Some(t)) = (&cmd, self.thread.as_ref()) {
+                    // A view setting: failing to save it must not hold the message.
+                    let _ = glue::expand_mentioned(self.deps.store, &t.thread_id, text);
+                }
                 let reply = (self.deps.send)(&session_id, cmd).map_err(|e| format!("{e:#}"));
                 if let Some(t) = self.thread.as_mut() {
                     t.on_reply(reply);
@@ -557,6 +569,8 @@ impl<'a> App<'a> {
                 None
             }
             ThreadAction::Summon { thread_id, agent, text, attachments } => {
+                let mention = if text.is_empty() { format!("@{agent}") } else { text.clone() };
+                let _ = glue::expand_mentioned(self.deps.store, &thread_id, &mention);
                 let reply = (self.deps.summon)(&thread_id, &agent, &text, &attachments).map_err(|e| format!("{e:#}"));
                 if let Some(t) = self.thread.as_mut() {
                     match reply {

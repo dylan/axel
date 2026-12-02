@@ -713,6 +713,84 @@ Checks share a six-hour cache; network failures never interrupt composing.
 ThreadView::update_hint: Option<String> is display-only background update state.
 The composer reserves one extra row for it, leaving drafts and status intact.
 
+## Declutter (RFD 0008)
+
+```rust
+// axel-store: local-only, in no envelope; schema v17 adds `thread_views (thread_id PK, declutter)`,
+// `agent_declutter (agent_pubkey PK, level)` and `thread_agent_declutter (thread_id, agent_pubkey, level)`.
+#[derive(Default)] pub enum Declutter { Everything, #[default] Outcomes, Replies }   // str_enum: "everything" | "outcomes" | "replies"
+impl Store {
+    pub fn thread_declutter(&self, thread_id: &str) -> Result<bool, Error>;              // false until switched on
+    pub fn set_thread_declutter(&self, thread_id: &str, on: bool) -> Result<(), Error>;
+    pub fn agent_declutter(&self, agent: &str) -> Result<Option<Declutter>, Error>;      // None: unset, or text this build doesn't know
+    pub fn set_agent_declutter(&self, agent: &str, level: Option<Declutter>) -> Result<(), Error>;
+    pub fn thread_agent_declutter(&self, thread_id: &str, agent: &str) -> Result<Option<Declutter>, Error>;   // this thread's, when it says
+    pub fn set_thread_agent_declutter(&self, thread_id: &str, agent: &str, level: Option<Declutter>) -> Result<(), Error>;
+    pub fn clear_thread_declutter(&self, thread_id: &str) -> Result<(), Error>;                              // every agent back to its own, on this thread
+    pub fn effective_declutter(&self, thread_id: &str, agent: &str) -> Result<Declutter, Error>;             // the thread's, else the agent's, else the default
+}
+
+// axel-tui
+// ThreadData gains: pub declutter: bool; pub declutter_levels: Vec<(String /* agent name */, Declutter)> (effective, every agent).
+// ThreadAction gains: Declutter(bool) (Ctrl+O, in the composer pane and the full view).
+pub enum Row { …, Quiet { after: Option<usize>, idxs: Vec<usize> } }   // a line per agent; key "quiet:<anchor>"; Space opens it in place
+pub fn thread::quiet_anchor(items: &[ThreadItem], after: Option<usize>) -> &str;   // the id of the item a stretch follows, or "top"
+impl ThreadView {
+    pub fn hidden(&self) -> declutter::Quiet;                              // what the footer's "DCLT n hidden" counts
+    pub fn activity(&self) -> Option<(String /* anchor */, declutter::Quiet)>;   // the newest held-back stretch
+    pub fn held_back(data: &ThreadData, anchor: &str, agent: &str) -> Vec<ThreadItem>;   // empty once the stretch left the window
+}
+pub fn activity_text(data: &ThreadData, anchor: &str, agent: &str, width: usize) -> Option<String>;   // held_back, printed as the stream prints it
+pub struct util::ActivityLink { pub thread: String, pub after: String, pub agent: String, pub session: String, pub server: Option<String> }   // axel-links://activity?…
+pub mod declutter {   // pure: a view over ThreadData, which it never changes
+    pub fn shown(data: &ThreadData) -> Vec<bool>;                       // per item; all true while data.declutter is false
+    pub fn level_of(data: &ThreadData, agent: &str) -> Declutter;       // the owner's setting, else the default; names match in any case
+    pub fn counts(it: &ThreadItem) -> bool;                             // a hidden item worth the quiet line: a message, a tool call, a change line
+    pub enum Part { Yours, Request, Reply, Report, Update, AgentMessage, ToolCall, Thought, TurnEnd }   // what an item is; the words the UI counts in
+    pub fn parts(data: &ThreadData) -> Vec<Part>;                       // per item; the same whatever the switch and the levels
+    pub fn level_shows(level: Declutter, part: Part) -> bool;           // Yours/Request always; Reply always; Report at Outcomes; the rest at Everything
+    pub fn is_work_of(it: &ThreadItem, agent: &str) -> bool;            // what it did or said, and what it was sent
+    pub struct Hidden { pub updates: usize, pub reports: usize, pub agent_messages: usize, pub tool_calls: usize }
+    impl Hidden { pub fn messages(&self) -> usize; pub fn is_empty(&self) -> bool; pub fn label(&self) -> String; }   // "3 updates · 1 report · 65 tool calls"
+    pub struct QuietAgent { pub name: String, pub color: Option<AgentColor>, pub hidden: Hidden, pub last_message: Option<usize>, pub tools: Vec<usize> }
+    pub struct Quiet { pub agents: Vec<QuietAgent> }                    // in order of appearance
+    impl Quiet { pub fn hidden(&self) -> Hidden; }
+    pub fn quiet(data: &ThreadData, idxs: &[usize]) -> Quiet;
+}
+```
+
+```rust
+// axel-tui::manage: the Declutter step of the thread controls (Ctrl+D, then `d`).
+// ManageData gains: pub declutter: Option<DeclutterData>;   // None (the web controls): no Declutter row
+pub enum LevelSource { Default, Agent, Thread }               // where the level a thread shows an agent at comes from
+pub struct DeclutterRow { pub agent: String, pub color: Option<AgentColor>, pub level: Declutter, pub source: LevelSource,
+    pub said: Option<String> /* its latest hidden message, in full */, pub did: Option<String> /* what its calls did, when it said nothing */, pub hidden: declutter::Hidden }
+#[derive(Default)] pub struct DeclutterData { pub on: bool, pub hidden: declutter::Hidden, pub rows: Vec<DeclutterRow> }
+pub fn declutter_data(thread: &ThreadData, source_of: impl Fn(&str) -> LevelSource) -> DeclutterData;
+pub fn level_legend(level: Declutter) -> (String /* shows … */, String /* hides … */);
+// Action gains: Declutter ('d', "declutter"). Step gains: Declutter { idx: usize }.
+// Outcome gains: Declutter(bool) ('o'), Level { agent: String, level: Option<Declutter> } (Space; 'u' is None),
+//   DefaultLevel { agent: String, level: Declutter } ('p'), ResetLevels ('r'); Outcome::is_declutter(). None is confirmed.
+impl ManageView { pub fn apply_declutter(&mut self, fresh: Option<DeclutterData>, note: String); }
+pub type DeclutterFn<'a> = dyn FnMut(&Outcome) -> (Option<DeclutterData>, String) + 'a;
+pub fn run_manage_with(data: ManageData, on_declutter: &mut DeclutterFn<'_>) -> Result<Outcome>;   // declutter changes never leave the pane
+```
+
+What `shown` keeps while declutter is on: a person's messages, permissions, questions, answers and
+errors, always; a message between two agents when either is at `Everything`; of an agent at `Everything`,
+everything; otherwise only the last assistant message of a turn that is over (and its change line),
+and at `Replies` only when a person started the turn or nothing in the window says who did. A turn
+is over when its `TurnEnd` is in the window, when its session has a later turn, or when its session
+is not live. A turn summary (a session with no local items) always carries a `TurnEnd` item, with
+`ItemBody::Empty` when the turn changed no file.
+
+A send or summon whose text leads with `@name` on a decluttered thread sets that thread's level for
+the agent to `Everything` (`glue::expand_mentioned`); the view setting never holds the message back.
+
+CLI: `axel agent edit NAME --declutter everything|outcomes|replies|default`; `axel agent show` prints the
+level when one is set. `axel thread activity THREAD AFTER AGENT` (hidden) is the pane an activity
+line opens; it is started with this process's `AXEL_DB` and `AXEL_HOME`.
+
 ## axel (bin) additions: checkpoints
 
 Question multi-selection: `ChoiceOption::exclusive: bool` marks a decline option.

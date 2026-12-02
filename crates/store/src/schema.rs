@@ -18,7 +18,8 @@
 //!   `devices`, `agent_profiles` (RFD 0004);
 //! - **local-only**: `environments`, `projects`, `agents`, `read_frontiers`,
 //!   `session_context`, `plan_limits`, `turn_marks`, `native_usage_sources`,
-//!   `native_usage`, `model_requests`, `inspected_threads`,
+//!   `native_usage`, `model_requests`, `inspected_threads`, `thread_views`,
+//!   `agent_declutter`, `thread_agent_declutter`,
 //!   plus the `sessions.transcript_offset` column.
 
 use rusqlite::Connection;
@@ -617,6 +618,29 @@ const MIGRATIONS: &[&str] = &[
     // `merged_into`.  NULL everywhere before: nothing was merged.
     r#"
     ALTER TABLE agent_profiles ADD COLUMN merged_into TEXT;
+    "#,
+    // v17: declutter (RFD 0008).  These tables are local-only, never an
+    // envelope: how one person looks at a thread on this machine.
+    // `thread_views` holds the switch the composer flips and the stream
+    // reads; `agent_declutter` holds what a decluttered thread shows of an
+    // agent by default (no row: the default level); `thread_agent_declutter`
+    // holds what one thread shows of it instead, set by mentioning the agent
+    // or from the composer's activity strip.
+    r#"
+    CREATE TABLE thread_views (
+        thread_id  TEXT PRIMARY KEY,
+        declutter  INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE agent_declutter (
+        agent_pubkey  TEXT PRIMARY KEY,
+        level         TEXT NOT NULL
+    );
+    CREATE TABLE thread_agent_declutter (
+        thread_id     TEXT NOT NULL,
+        agent_pubkey  TEXT NOT NULL,
+        level         TEXT NOT NULL,
+        PRIMARY KEY (thread_id, agent_pubkey)
+    );
     "#,
 ];
 

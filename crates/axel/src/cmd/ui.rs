@@ -1437,7 +1437,7 @@ fn block_rect(view: &serde_json::Value, block: &str) -> Option<[f64; 4]> {
 /// Environment the floating pane should inherit from the invoking shell.
 /// Panes Axel opens run with no login shell, so PATH must come from here or
 /// adapters installed by nvm/homebrew are invisible to them.
-fn passthrough_env() -> Vec<(String, String)> {
+pub(super) fn passthrough_env() -> Vec<(String, String)> {
     ["PATH", "HOME", "AXEL_DB", "AXEL_HOME", "AXEL_HOOK_WAIT_SECS", "AXEL_KEYSTORE"]
         .iter()
         .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
