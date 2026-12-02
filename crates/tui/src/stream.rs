@@ -1236,6 +1236,36 @@ mod tests {
     }
 
     #[test]
+    fn a_message_after_an_activity_line_gets_its_speakers_badge_again() {
+        // Atlas says two things in a row; the first is an update, hidden.
+        let mut d = fixtures::data();
+        d.items.truncate(2); // the owner's message, then atlas's first message
+        d.items.push(fixtures::item("a2", ItemKind::AssistantMessage, ItemBody::Text("Done: the token is refreshed.".into()), 9_000));
+        d.items.push(fixtures::item("e1", ItemKind::TurnEnd, ItemBody::Empty, 9_100));
+        // A badge line: the agent's name on a row of its own (the time follows it).
+        let badges = |out: &str| out.lines().filter(|l| l.trim_start().to_lowercase().starts_with("atlas ") && !l.contains('⋯')).count();
+        let frame = |d: &crate::model::ThreadData| plain(&Stream::default().frame(&ThreadView::new("T1", d.clone()), 80, 40));
+        assert_eq!(badges(&frame(&d)), 1, "one badge covers both while everything shows: {}", frame(&d));
+        d.declutter = true;
+        let out = frame(&d);
+        let (line, reply) = (out.find("⋯ atlas").unwrap(), out.find("Done: the token").unwrap());
+        assert_eq!(badges(&out[line..reply]), 1, "the badge sits between the activity line and the reply: {out}");
+    }
+
+    #[test]
+    fn an_activity_line_with_nothing_to_quote_goes_straight_to_its_counts() {
+        // Atlas only sent another agent a message here: no prose, no tool call.
+        let mut d = fixtures::data();
+        d.declutter = true;
+        d.items.truncate(1);
+        let mut sent = fixtures::item("r1", ItemKind::UserMessage, ItemBody::Text("From atlas. Take a look.".into()), 2_000);
+        sent.relay_to = Some("Nova".into());
+        d.items.push(sent);
+        let out = plain(&Stream::default().frame(&ThreadView::new("T1", d), 80, 40));
+        assert!(out.contains("⋯ atlas  1 agent message"), "{out}");
+    }
+
+    #[test]
     fn an_activity_line_links_to_its_agents_work_in_that_stretch() {
         let mut d = fixtures::data();
         d.declutter = true;

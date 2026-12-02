@@ -483,6 +483,16 @@ impl ThreadView {
         rows
     }
 
+    /// Whether a decluttered thread hides the item right before `i` (turn
+    /// ends aside): the row above `i` is then an activity line.
+    pub fn follows_hidden(&self, i: usize) -> bool {
+        if !self.data.declutter {
+            return false;
+        }
+        let Some(prev) = self.data.items[..i].iter().rposition(|it| it.kind != ItemKind::TurnEnd) else { return false };
+        !crate::declutter::shown(&self.data)[prev]
+    }
+
     /// What declutter holds back right now: the quiet lines, summed.
     pub fn hidden(&self) -> crate::declutter::Quiet {
         let idxs: Vec<usize> = self

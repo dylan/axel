@@ -179,12 +179,16 @@ fn continues_speaker(items: &[ThreadItem], i: usize) -> bool {
 /// The badge over item `i`, a blank line above it so each new message
 /// stands apart (except right after your own, which ends in one), or
 /// nothing when the same speaker goes on.
-fn header_lines(items: &[ThreadItem], i: usize, base: Style, width: usize) -> Vec<Line<'static>> {
-    if continues_speaker(items, i) {
+///
+/// `after_hidden`: a decluttered thread hides what comes right before it.
+/// The row above is then an activity line, not this speaker's last message,
+/// so the badge is drawn again.
+fn header_lines(items: &[ThreadItem], i: usize, base: Style, width: usize, after_hidden: bool) -> Vec<Line<'static>> {
+    if !after_hidden && continues_speaker(items, i) {
         return Vec::new();
     }
     let Some(h) = speaker_header(&items[i], base, width) else { return Vec::new() };
-    let after_yours = items[..i]
+    let after_yours = !after_hidden && items[..i]
         .iter()
         .rev()
         .find(|it| it.kind != ItemKind::TurnEnd)
@@ -359,6 +363,8 @@ pub fn activity_lines(items: &[ThreadItem], q: &crate::declutter::Quiet, width: 
             let lead = "  ⋯ ";
             let (text, tail) = held_text(items, a, width.saturating_sub(text_width(lead) + text_width(&name) + 2));
             let name_style = if selected { base.add_modifier(Modifier::BOLD) } else { Style::default().fg(theme::agent_color(a.color)) };
+            // With nothing said or done to quote, the counts follow the name directly.
+            let tail = if text.is_empty() { tail.trim_start_matches(" · ").to_string() } else { tail };
             Line::from(vec![Span::styled(lead, paint.marker()), Span::styled(name, name_style), Span::styled(format!("  {text}"), dim), Span::styled(tail, dim)])
         })
         .collect()
@@ -425,7 +431,7 @@ fn prose_row(v: &ThreadView, i: usize, width: usize, paint: RowPaint) -> Vec<Lin
         (_, ItemBody::Text(t)) => {
             // Agent: header line (badge + time), the response starts below
             // it. Right after its own message, the same agent goes on under it.
-            let mut lines = header_lines(items, i, base, width);
+            let mut lines = header_lines(items, i, base, width, v.follows_hidden(i));
             // Agents write Markdown: show it styled, its markers dropped.
             lines.extend(super::markdown::md_lines(&clean_text(t), width, base));
             lines
@@ -439,7 +445,7 @@ fn prose_row(v: &ThreadView, i: usize, width: usize, paint: RowPaint) -> Vec<Lin
 fn relay_lines(v: &ThreadView, i: usize, text: &str, width: usize, paint: RowPaint) -> Vec<Line<'static>> {
     let RowPaint { base, dim, .. } = paint;
     let it = &v.data.items[i];
-    let mut lines = header_lines(&v.data.items, i, base, width);
+    let mut lines = header_lines(&v.data.items, i, base, width, v.follows_hidden(i));
     let to = it.relay_to.clone().unwrap_or_default();
     lines.push(Line::from(vec![Span::styled("→ ", dim), Span::styled(to.to_lowercase(), dim.bold())]));
     let gutter = Span::styled(RELAY_GUTTER, dim);
@@ -460,7 +466,7 @@ fn user_message_lines(v: &ThreadView, i: usize, text: &str, width: usize, paint:
     match speaker_header(it, base, width) {
         // Another participant: header line, text below.
         Some(_) => {
-            let head = header_lines(&v.data.items, i, base, width);
+            let head = header_lines(&v.data.items, i, base, width, v.follows_hidden(i));
             lines.splice(0..0, head);
         }
         // You: no badge, the time on your first line.
