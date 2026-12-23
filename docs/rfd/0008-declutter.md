@@ -31,7 +31,7 @@ others are chips on the rule above the message box:
  ▎nova has the reader, vega the exporter.
 
 ─ · atlas  ◐ nova  ! vega needs you ─ nova: Read reader.rs ─
-› message the thread · @name
+› ↑↓ and Enter answer · a message goes to atlas
 ────────────────────────────────────────────────────────────
   → atlas · ⏵⏵ autopilot on        Tab agents · ^O show all
 ```
